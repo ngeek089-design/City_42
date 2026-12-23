@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#101c2c">
+<title>City 42 — Android prototype</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#87bde0;font-family:system-ui,Arial;touch-action:none}
+canvas#game{display:block;width:100%;height:100%}
+#hud{position:fixed;top:10px;left:10px;z-index:5;color:#fff;background:#101c2cdd;border:1px solid #ffffff33;border-radius:12px;padding:9px 12px;line-height:1.45;pointer-events:none}
+#hud strong{font-size:18px;letter-spacing:1px}
+#money{color:#8cffb2;font-weight:800}
+#map{position:fixed;right:10px;top:10px;width:112px;height:112px;border:2px solid #fff;border-radius:12px;background:#1a2934;z-index:5}
+#joystick{position:fixed;left:20px;bottom:22px;width:128px;height:128px;border-radius:50%;border:2px solid #ffffff99;background:#ffffff30;z-index:8;touch-action:none}
+#stick{position:absolute;width:50px;height:50px;left:37px;top:37px;border-radius:50%;background:#ffffffd9;border:2px solid #fff;pointer-events:none}
+.action{position:fixed;z-index:8;border:1px solid #ffffffaa;border-radius:50%;width:70px;height:70px;color:#fff;font-weight:800;background:#174d80dd;touch-action:none}
+#run{right:18px;bottom:22px;background:#167b49dd}
+#use{right:102px;bottom:105px;background:#245eabdd}
+#hint{position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:5;color:#fff;background:#101c2cbb;padding:7px 10px;border-radius:10px;font-size:12px;white-space:nowrap;pointer-events:none}
+#toast{position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);z-index:10;color:#fff;background:#101c2cee;padding:13px 17px;border-radius:12px;text-align:center;max-width:85%;display:none;pointer-events:none}
+#status{font-size:11px;color:#d8eaff}
+#musicToggle{position:fixed;right:10px;top:132px;z-index:9;border:1px solid #ffffff99;border-radius:12px;padding:10px 12px;background:#101c2cdd;color:#fff;font:600 13px system-ui;touch-action:manipulation}
+@media (orientation:portrait){#hint:after{content:" • Для удобства поверни телефон горизонтально"}}
+</style>
+</head>
+<body>
+<div id="hud"><strong>🏙 CITY 42</strong><br>Деньги: <span id="money">1000</span>$<br><span id="status">Исследуй город</span></div>
+<canvas id="map" width="224" height="224"></canvas>
+<div id="hint">Джойстик слева • Проведи справа, чтобы вращать камеру</div>
+<div id="toast"></div>
+<div id="joystick"><div id="stick"></div></div>
+<button class="action" id="run">🏃<br>БЕГ</button>
+<button class="action" id="use">✋<br>ДЕЙСТВИЕ</button>
+<button id="musicToggle" aria-label="Музыка">🎵 Музыка: выкл.</button>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const SAVE = 'city42_android_v03_save';
+let saved={};
+try{saved=JSON.parse(localStorage.getItem(SAVE)||'{}')||{}}catch{}
+let money=Number.isFinite(saved.money)?saved.money:1000;
+let terminalUsed=!!saved.terminalUsed;
+let yaw=Number.isFinite(saved.yaw)?saved.yaw:0;
+let pitch=0.16;
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87bde0);
+scene.fog=new THREE.Fog(0x87bde0,85,220);
+const camera=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.1,350);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.1;
+renderer.domElement.id='game';
+document.body.prepend(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xe8f5ff,0x59644b,2.0));
+const sun=new THREE.DirectionalLight(0xffedcf,2.2);
+sun.position.set(45,75,35);sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024);
+sun.shadow.camera.left=-115;sun.shadow.camera.right=115;
+sun.shadow.camera.top=115;sun.shadow.camera.bottom=-115;
+scene.add(sun);
+
+const mat=(color,roughness=.85,metalness=0)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(240,240),mat(0x579b55));
+ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+
+function road(x,z,w,d){
+ const m=new THREE.Mesh(new THREE.PlaneGeometry(w,d),mat(0x303844));
+ m.rotation.x=-Math.PI/2;m.position.set(x,.035,z);scene.add(m);
+}
+road(0,0,240,14);road(0,0,14,240);road(0,-55,240,12);road(-55,0,12,240);
+const lineMat=new THREE.MeshBasicMaterial({color:0xe9e9d8});
+for(let i=-112;i<=112;i+=12){
+ const l=new THREE.Mesh(new THREE.PlaneGeometry(5,.16),lineMat);
+ l.rotation.x=-Math.PI/2;l.position.set(i,.06,0);scene.add(l);
+ const l2=l.clone();l2.rotation.z=Math.PI/2;l2.position.set(0,.061,i);scene.add(l2);
+}
+
+const buildingData=[];
+const palette=[0xc4d2df,0xd9b99d,0xb9cbb8,0xb9b5d5,0xe5dfcf,0x9eb7c9,0xc5c1ae];
+function building(x,z,seed){
+ const w=10+(seed%4),d=10+((seed*3)%5),h=13+((seed*7)%27);
+ const g=new THREE.Group();
+ const body=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(palette[seed%palette.length]));
+ body.position.y=h/2;body.castShadow=true;body.receiveShadow=true;g.add(body);
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(w+.5,.5,d+.5),mat(0x535e6b));
+ roof.position.y=h+.25;roof.castShadow=true;g.add(roof);
+ const winMat=new THREE.MeshStandardMaterial({color:0x78b9d8,emissive:0x16394a,emissiveIntensity:.3,roughness:.25,metalness:.2});
+ for(let y=3;y<h-2;y+=4)for(let wx=-w/2+2;wx<w/2-1;wx+=3){
+  const win=new THREE.Mesh(new THREE.BoxGeometry(1.45,1.9,.12),winMat);
+  win.position.set(wx,y,d/2+.07);g.add(win);
+  const win2=win.clone();win2.position.z=-d/2-.07;g.add(win2);
+ }
+ g.position.set(x,0,z);scene.add(g);buildingData.push({x,z,w,d});
+}
+let seed=1;
+for(let x=-100;x<=100;x+=24)for(let z=-100;z<=100;z+=24){
+ if(Math.abs(x)<20||Math.abs(z)<20)continue;
+ building(x,z,seed++);
+}
+
+// Small park props
+const treeMat=mat(0x287a43),trunkMat=mat(0x765034);
+for(const [x,z] of [[-18,-18],[18,-18],[-18,18],[18,18],[-75,15],[75,-15]]){
+ const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.25,.35,2,7),trunkMat);
+ trunk.position.set(x,1,z);trunk.castShadow=true;scene.add(trunk);
+ const crown=new THREE.Mesh(new THREE.SphereGeometry(1.7,10,8),treeMat);
+ crown.position.set(x,3,z);crown.castShadow=true;scene.add(crown);
+}
+
+const player=new THREE.Group();scene.add(player);
+const skin=mat(0xeab18c),shirt=mat(0x2466d9),pants=mat(0x252c3b),shoe=mat(0x17191e);
+function part(parent,geo,material,x,y,z){
+ const m=new THREE.Mesh(geo,material);m.position.set(x,y,z);m.castShadow=true;parent.add(m);return m;
+}
+part(player,new THREE.BoxGeometry(.85,1.05,.48),shirt,0,1.5,0);
+part(player,new THREE.SphereGeometry(.36,16,12),skin,0,2.28,0);
+part(player,new THREE.SphereGeometry(.37,14,10,0,Math.PI*2,0,Math.PI/2),mat(0x39271b),0,2.42,0);
+const eyes=mat(0x151515);
+part(player,new THREE.SphereGeometry(.04,8,8),eyes,-.12,2.3,.33);
+part(player,new THREE.SphereGeometry(.04,8,8),eyes,.12,2.3,.33);
+function limb(x,y,len,material){
+ const p=new THREE.Group();p.position.set(x,y,0);player.add(p);
+ part(p,new THREE.CapsuleGeometry(.145,len-.2,4,8),material,0,-len/2,0);
+ return p;
+}
+const armL=limb(-.52,1.95,.82,shirt),armR=limb(.52,1.95,.82,shirt);
+const legL=limb(-.23,1.02,.86,pants),legR=limb(.23,1.02,.86,pants);
+part(legL,new THREE.BoxGeometry(.34,.18,.45),shoe,0,-.7,.08);
+part(legR,new THREE.BoxGeometry(.34,.18,.45),shoe,0,-.7,.08);
+player.position.set(Number.isFinite(saved.x)?saved.x:0,0,Number.isFinite(saved.z)?saved.z:18);
+
+// Interactable terminal
+const terminal=new THREE.Group();
+part(terminal,new THREE.BoxGeometry(1.45,1.9,.95),mat(0x1679ba),0,.95,0);
+const screen=new THREE.Mesh(new THREE.BoxGeometry(.95,.8,.07),new THREE.MeshStandardMaterial({color:0x65eaff,emissive:0x1688bb,emissiveIntensity:1.4}));
+screen.position.set(0,1.3,.51);terminal.add(screen);
+terminal.position.set(7,0,18);scene.add(terminal);
+const ring=new THREE.Mesh(new THREE.TorusGeometry(1.05,.08,8,24),new THREE.MeshBasicMaterial({color:0x48e8ff}));
+ring.position.set(7,2.6,18);scene.add(ring);
+
+function toast(text){
+ const el=$('toast');el.textContent=text;el.style.display='block';
+ clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.style.display='none',2400);
+}
+function updateMoney(){$('money').textContent=money;}
+function save(){
+ try{localStorage.setItem(SAVE,JSON.stringify({money,terminalUsed,x:player.position.x,z:player.position.z,yaw}));}
+ catch{ $('status').textContent='Сохранение недоступно';}
+}
+updateMoney();
+
+// Touch joystick
+let joyX=0,joyY=0,joyId=null;
+const joy=$('joystick'),stick=$('stick');
+function joyMove(e){
+ const r=joy.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+ let x=e.clientX-cx,y=e.clientY-cy;const max=r.width*.34,len=Math.hypot(x,y);
+ if(len>max){x*=max/len;y*=max/len;}
+ joyX=x/max;joyY=y/max;stick.style.left=(r.width/2-25+x)+'px';stick.style.top=(r.height/2-25+y)+'px';
+}
+joy.addEventListener('pointerdown',e=>{e.preventDefault();if(joyId!==null)return;joyId=e.pointerId;joy.setPointerCapture(e.pointerId);joyMove(e);});
+joy.addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
+function joyEnd(e){if(e.pointerId!==joyId)return;joyId=null;joyX=joyY=0;stick.style.left='37px';stick.style.top='37px';}
+joy.addEventListener('pointerup',joyEnd);joy.addEventListener('pointercancel',joyEnd);
+
+// Camera drag area: right side, excluding buttons and map
+let lookId=null,lastX=0,lastY=0;
+renderer.domElement.addEventListener('pointerdown',e=>{
+ if(e.clientX<innerWidth*.38)return;
+ lookId=e.pointerId;lastX=e.clientX;lastY=e.clientY;
+ renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove',e=>{
+ if(e.pointerId!==lookId)return;
+ yaw-=(e.clientX-lastX)*.008;
+ pitch=THREE.MathUtils.clamp(pitch+(e.clientY-lastY)*.004,-.08,.75);
+ lastX=e.clientX;lastY=e.clientY;
+});
+function lookEnd(e){if(e.pointerId===lookId)lookId=null;}
+renderer.domElement.addEventListener('pointerup',lookEnd);
+renderer.domElement.addEventListener('pointercancel',lookEnd);
+
+// Run button
+let running=false;
+$('run').addEventListener('pointerdown',e=>{e.preventDefault();running=true;});
+for(const ev of ['pointerup','pointercancel','pointerleave'])$('run').addEventListener(ev,()=>running=false);
+
+// Keyboard fallback
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+
+// Interact with terminal
+$('use').addEventListener('pointerdown',e=>{
+ e.preventDefault();
+ const d=Math.hypot(player.position.x-terminal.position.x,player.position.z-terminal.position.z);
+ if(d>4){toast('Подойди ближе к синему терминалу.');return;}
+ if(!terminalUsed){money+=250;terminalUsed=true;updateMoney();save();toast('Отлично! Ты получил 250 игровых долларов.');}
+ else toast('Ты уже забрал награду этого терминала.');
+});
+
+
+// Original procedural classical-style background music.
+// Audio starts only after the player taps the music button (mobile browser requirement).
+let musicContext=null, musicTimer=null, musicStep=0, musicEnabled=false;
+let musicTrack=0;
+const musicTracks=[
+ [ [60,64,67,72,67,64,62,65,69,74,69,65,60,64,67,72],
+   [48,55,52,55] ],
+ [ [67,71,74,79,76,74,71,69,72,76,81,76,72,69,67,71],
+   [43,50,47,50] ],
+ [ [57,60,64,69,64,60,59,62,65,71,65,62,57,60,64,69],
+   [45,52,48,52] ]
+];
+function midiHz(n){return 440*Math.pow(2,(n-69)/12);}
+function playSoftNote(freq, start, duration, volume, type='sine'){
+ const osc=musicContext.createOscillator(), gain=musicContext.createGain();
+ osc.type=type;osc.frequency.setValueAtTime(freq,start);
+ gain.gain.setValueAtTime(0.0001,start);
+ gain.gain.exponentialRampToValueAtTime(Math.max(.0002,volume),start+.035);
+ gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
+ osc.connect(gain);gain.connect(musicContext.destination);
+ osc.start(start);osc.stop(start+duration+.03);
+}
+function musicTick(){
+ if(!musicEnabled||!musicContext)return;
+ const track=musicTracks[musicTrack], now=musicContext.currentTime+.03;
+ const melody=track[0], bass=track[1], note=melody[musicStep%melody.length];
+ playSoftNote(midiHz(note),now,.48,.035,'triangle');
+ if(musicStep%4===0){
+   const b=bass[(musicStep/4)%bass.length];
+   playSoftNote(midiHz(b),now,.95,.018,'sine');
+   playSoftNote(midiHz(b+7),now,.8,.009,'sine');
+ }
+ musicStep++;
+ if(musicStep>=48){musicStep=0;musicTrack=(musicTrack+1)%musicTracks.length;}
+}
+$('musicToggle').addEventListener('click',async()=>{
+ try{
+  if(!musicContext)musicContext=new (window.AudioContext||window.webkitAudioContext)();
+  if(musicContext.state==='suspended')await musicContext.resume();
+  musicEnabled=!musicEnabled;
+  if(musicEnabled){
+    musicStep=0;musicTick();musicTimer=setInterval(musicTick,620);
+    $('musicToggle').textContent='🎵 Музыка: вкл.';
+  }else{
+    clearInterval(musicTimer);musicTimer=null;
+    $('musicToggle').textContent='🎵 Музыка: выкл.';
+  }
+ }catch(err){
+  $('musicToggle').textContent='🎵 Музыка недоступна';
+ }
+});
+
+// Mini-map
+const map=$('map'),ctx=map.getContext('2d');
+function drawMap(){
+ ctx.clearRect(0,0,224,224);ctx.fillStyle='#579b55';ctx.fillRect(0,0,224,224);
+ ctx.fillStyle='#343b46';ctx.fillRect(0,105,224,14);ctx.fillRect(105,0,14,224);
+ ctx.fillRect(0,48,224,10);ctx.fillRect(48,0,10,224);
+ for(const b of buildingData){const x=112+b.x*.78,y=112+b.z*.78;ctx.fillStyle='#c8d3df';ctx.fillRect(x-4,y-4,8,8);}
+ ctx.fillStyle='#00eaff';ctx.fillRect(112+7*.78-4,112+18*.78-4,8,8);
+ ctx.fillStyle='#ff4a4a';ctx.beginPath();ctx.arc(112+player.position.x*.78,112+player.position.z*.78,5,0,Math.PI*2);ctx.fill();
+}
+
+// Animation
+const clock=new THREE.Clock();let walk=0,saveElapsed=0,mapElapsed=0;
+function animate(){
+ requestAnimationFrame(animate);
+ const dt=Math.min(clock.getDelta(),.05);
+ let x=joyX,z=joyY;
+ if(keys.w||keys.arrowup)z=-1;
+ if(keys.s||keys.arrowdown)z=1;
+ if(keys.a||keys.arrowleft)x=-1;
+ if(keys.d||keys.arrowright)x=1;
+ const moving=Math.hypot(x,z)>.12;
+ if(moving){
+  const n=Math.hypot(x,z);x/=n;z/=n;
+  const speed=(running||keys.shift)?11:5.7;
+  const fx=-Math.sin(yaw),fz=-Math.cos(yaw),rx=Math.cos(yaw),rz=-Math.sin(yaw);
+  const mx=rx*x-fx*z,mz=rz*x-fz*z;
+  player.position.x+=mx*speed*dt;player.position.z+=mz*speed*dt;
+  player.rotation.y=Math.atan2(mx,mz);
+  walk+=dt*(running?13:9);const s=Math.sin(walk)*.62;
+  armL.rotation.x=s;armR.rotation.x=-s;legL.rotation.x=-s;legR.rotation.x=s;
+  player.position.y=Math.abs(Math.sin(walk*2))*.045;
+ }else{
+  for(const p of [armL,armR,legL,legR])p.rotation.x=THREE.MathUtils.damp(p.rotation.x,0,8,dt);
+  player.position.y=0;
+ }
+ player.position.x=THREE.MathUtils.clamp(player.position.x,-112,112);
+ player.position.z=THREE.MathUtils.clamp(player.position.z,-112,112);
+ const dist=9,h=dist*Math.cos(pitch);
+ const targetCam=new THREE.Vector3(player.position.x+Math.sin(yaw)*h,player.position.y+2.7+dist*Math.sin(pitch),player.position.z+Math.cos(yaw)*h);
+ camera.position.lerp(targetCam,1-Math.exp(-7*dt));
+ camera.lookAt(player.position.x,player.position.y+1.35,player.position.z);
+ ring.rotation.z+=dt;ring.position.y=2.6+Math.sin(clock.elapsedTime*2)*.12;
+ mapElapsed+=dt;if(mapElapsed>.18){drawMap();mapElapsed=0;}
+ saveElapsed+=dt;if(saveElapsed>8){save();saveElapsed=0;}
+ renderer.render(scene,camera);
+}
+animate();
+drawMap();
+
+addEventListener('resize',()=>{
+ camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+addEventListener('pagehide',save);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)save();});
+toast('Добро пожаловать в City 42! Найди синий терминал.');
+</script>
+</body>
+</html>
